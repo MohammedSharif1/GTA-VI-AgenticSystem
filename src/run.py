@@ -3,6 +3,8 @@
     python -m src.run check                       # environment + universal safe-zone + governance
     python -m src.run job jobs/example_job.yaml   # render dual _en.mp4 + _ar.mp4
     python -m src.run job JOB --dry-run           # gate + plan, no encoding
+    python -m src.run agent --candidate <id>      # run full 6-agent graph on existing candidate
+    python -m src.run agent --demo                # run full graph with demo candidate
     python -m src.run approve <ID> [--proof PATH] # record human permission approval
     python -m src.run takedown <ID> --reason "..."# record takedown & revoke clearance
     python -m src.run flag-patch <PATCH_TAG>      # flag stale guides from older patches
@@ -116,6 +118,11 @@ def main(argv: list[str] | None = None) -> int:
     exp_parser = subparsers.add_parser("export-sheet", help="Export SQLite ledger to CSV for Google Sheets")
     exp_parser.add_argument("output_csv", help="Destination CSV path")
 
+    agent_parser = subparsers.add_parser("agent", help="Run full multi-agent graph on a candidate")
+    agent_group = agent_parser.add_mutually_exclusive_group(required=True)
+    agent_group.add_argument("--candidate", help="Candidate ID to process through the agent graph")
+    agent_group.add_argument("--demo", action="store_true", help="Run with a synthetic demo candidate")
+
     args = parser.parse_args(argv)
 
     if args.command == "check":
@@ -129,6 +136,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         result = render_job(job, dry_run=args.dry_run)
         return _print_result(result, as_json=args.json)
+
+    if args.command == "agent":
+        return _run_agent_command(args)
 
     repo = SqliteCandidateRepository()
     try:
@@ -154,6 +164,93 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     return 0
+
+
+def _run_agent_command(args) -> int:
+    """Run the multi-agent graph on a candidate."""
+    from src.agents import run_agent_graph, create_initial_state
+    from src.db import SqliteCandidateRepository, LifecycleError
+    from src.job import JobError, load_job
+    from src.paths import raw_media_dir
+    import json
+
+    repo = SqliteCandidateRepository()
+
+    if args.demo:
+        # Create a synthetic demo candidate in-memory
+        demo_id = "demo_candidate_001"
+        demo_job = {
+            "id": demo_id,
+            "candidate_id": demo_id,
+            "source_type": "operator_original",
+            "source_url": "https://example.com/demo",
+            "creator_name": "The Find Feed",
+            "creator_channel_url": "",
+            "topic_summary": "GTA VI Hidden Location Demo",
+            "category": "new_discovery",
+            "sensitivity": "Green",
+            "start_time": 0.0,
+            "end_time": 30.0,
+            "cutscene_seconds": 0.0,
+            "language_spoken": "en",
+            "has_creator_speech": False,
+            "licensed_music_audible": False,
+            "use_ai_voiceover": True,
+            "commercial_use": False,
+            "human_approved": True,
+            "source_file": "demo.mp4",  # Will need a demo file in data/raw/
+        }
+        # Check if demo source file exists
+        demo_path = raw_media_dir() / "demo.mp4"
+        if not demo_path.is_file():
+            print(f"Demo mode requires a demo.mp4 in {raw_media_dir()}", file=sys.stderr)
+            print("Place a short vertical video (1080x1920) there to test the full pipeline.", file=sys.stderr)
+            return 1
+    else:
+        candidate_id = args.candidate
+        candidate = repo.get_candidate(candidate_id)
+        if not candidate:
+            print(f"Candidate not found: {candidate_id}", file=sys.stderr)
+            return 1
+        demo_id = candidate_id
+        demo_job = candidate
+
+    # Initialize and run agent graph
+    initial_state = create_initial_state(demo_id, demo_job)
+
+    print(f"Running agent graph for candidate: {demo_id}")
+    print("=" * 60)
+
+    try:
+        final_state = run_agent_graph(initial_state, repo)
+    except Exception as exc:
+        print(f"Agent graph failed: {exc}", file=sys.stderr)
+        return 1
+
+    # Print final state summary
+    print()
+    print("=" * 60)
+    print(f"Candidate {demo_id} — Final State")
+    print("=" * 60)
+    print(f"  Status: {final_state.get('job', {}).get('status', 'unknown')}")
+    print(f"  Current Node: {final_state.get('current_node')}")
+    print(f"  Retry Count: {final_state.get('retry_count')}")
+    print(f"  Gates Passed: {final_state.get('gates_passed')}")
+    print(f"  Source Resolved: {final_state.get('source_resolved')}")
+    print(f"  Output EN: {final_state.get('output_en_path')}")
+    print(f"  Output AR: {final_state.get('output_ar_path')}")
+    print(f"  Audio Strategy: {final_state.get('audio_strategy')}")
+    if final_state.get("last_error"):
+        print(f"  Error: {final_state['last_error']}")
+    if final_state.get("qa_result"):
+        qa = final_state["qa_result"]
+        print(f"  QA Passed: {qa.get('passed')}")
+        if qa.get("failures"):
+            for f in qa["failures"]:
+                print(f"    - {f['check']}: {f['detail']}")
+    print("=" * 60)
+
+    return 0 if final_state.get("qa_result", {}).get("passed") else 1
 
 
 if __name__ == "__main__":

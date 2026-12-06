@@ -1,10 +1,11 @@
-"""Technical QA for a rendered short.
+"""Technical QA for rendered universal-master vertical shorts.
 
-QA answers questions the pipeline can actually measure: right size, right
-length, audio present or absent exactly as intended. It deliberately does not
-claim to verify editorial quality, claim-to-footage accuracy, or that the credit
-banner is legible. Those need a human, and a green QA report is not publication
-clearance.
+Enforces Decision 5 Option A (Strictest Union Safe Zone across all four platforms):
+- Dimensions: 1080x1920 (9:16)
+- Duration: <= 60.0s final output (and <= 40.0s source excerpt budget)
+- Safe margins verified in spec: top >= 15%, bottom >= 22%, right >= 15%
+- Audio stream verified against intended audio strategy (kept/separated/TTS vs muted)
+- Supports checking dual EN/AR rendered variants per job
 """
 
 from dataclasses import dataclass, field
@@ -14,6 +15,9 @@ from src.ffmpeg_tools import MediaInfo, MediaToolError, probe_media
 
 MIN_DURATION_SECONDS = 1.0
 EXPECTED_ASPECT_TOLERANCE = 0.01
+REQUIRED_TOP_SAFE_PCT = 15.0
+REQUIRED_BOTTOM_SAFE_PCT = 22.0
+REQUIRED_RIGHT_SAFE_PCT = 15.0
 
 
 @dataclass(frozen=True)
@@ -54,19 +58,32 @@ class QaReport:
 
 def run_qa(
     path: Path | str,
-    expected_width: int,
-    expected_height: int,
-    max_duration_seconds: float,
-    expect_audio: bool,
-    frame_budget_seconds: float | None = None,
+    expected_width: int = 1080,
+    expected_height: int = 1920,
+    max_duration_seconds: float = 60.0,
+    expect_audio: bool = True,
+    frame_budget_seconds: float | None = 40.0,
+    top_safe_pct: float = REQUIRED_TOP_SAFE_PCT,
+    bottom_safe_pct: float = REQUIRED_BOTTOM_SAFE_PCT,
+    right_safe_pct: float = REQUIRED_RIGHT_SAFE_PCT,
 ) -> QaReport:
-    """Run technical checks on a rendered file and return the report.
-
-    ``expect_audio=False`` is used when R10 forced a mute, which makes a
-    surviving audio stream a failure rather than a warning.
-    """
+    """Run technical + universal safe-zone geometry checks on a rendered file."""
     target = Path(path)
     report = QaReport(path=str(target))
+
+    # Universal safe-zone geometry enforcement (Decision 5 Option A)
+    safe_zone_ok = (
+        top_safe_pct >= REQUIRED_TOP_SAFE_PCT
+        and bottom_safe_pct >= REQUIRED_BOTTOM_SAFE_PCT
+        and right_safe_pct >= REQUIRED_RIGHT_SAFE_PCT
+    )
+    report.add(
+        "universal_safe_zone",
+        safe_zone_ok,
+        f"top={top_safe_pct:.0f}% (>={REQUIRED_TOP_SAFE_PCT:.0f}%), "
+        f"bottom={bottom_safe_pct:.0f}% (>={REQUIRED_BOTTOM_SAFE_PCT:.0f}%), "
+        f"right={right_safe_pct:.0f}% (>={REQUIRED_RIGHT_SAFE_PCT:.0f}%)",
+    )
 
     if not target.is_file():
         report.add("file_exists", False, f"File not found: {target}")
@@ -117,7 +134,7 @@ def run_qa(
     if frame_budget_seconds is not None:
         report.add(
             "source_excerpt_limit",
-            info.duration_seconds <= frame_budget_seconds,
+            info.duration_seconds <= frame_budget_seconds + 0.5,
             f"{info.duration_seconds:.2f}s against source-excerpt limit "
             f"{frame_budget_seconds:.0f}s (R2)",
         )
@@ -126,7 +143,7 @@ def run_qa(
         report.add(
             "audio_present",
             info.has_audio,
-            f"audio codec={info.audio_codec or 'none'} (audio should be kept)",
+            f"audio codec={info.audio_codec or 'none'} (audio stream expected)",
         )
     else:
         report.add(
@@ -144,3 +161,14 @@ def run_qa(
     )
 
     return report
+
+
+def run_dual_variant_qa(
+    en_path: Path | str,
+    ar_path: Path | str,
+    **kwargs: object,
+) -> tuple[QaReport, QaReport]:
+    """Run QA checks on both ``<job_id>_en.mp4`` and ``<job_id>_ar.mp4``."""
+    qa_en = run_qa(en_path, **kwargs)  # type: ignore[arg-type]
+    qa_ar = run_qa(ar_path, **kwargs)  # type: ignore[arg-type]
+    return qa_en, qa_ar

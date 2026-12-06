@@ -1,5 +1,22 @@
-# Platform specifications & limits for The Find Feed
-# Last verified: 2026-11-20
+# Platform specifications, universal safe-zone geometry, and governance config
+# Last verified: 2026-12-06
+
+governance:
+  removal_contact_email: "beeecherbeecher@gmail.com"
+  takedown_sla_hours: 24
+  commercial_use: false
+
+universal_master:
+  max_duration_seconds: 60
+  aspect_ratio: "9:16"
+  resolution: [1080, 1920]
+  safe_zones:
+    top_margin_pct: 15
+    bottom_margin_pct: 22
+    right_margin_pct: 15
+  dual_variants: ["en", "ar"]
+  tts_provider: "edge-tts"
+  tts_voice: "en-US-AndrewNeural"
 
 youtube_shorts:
   max_duration_seconds: 60
@@ -20,7 +37,7 @@ tiktok:
     top_margin_pct: 15
     bottom_margin_pct: 20
     right_margin_pct: 15
-  credit_method: "caption_and_pinned_comment"
+  credit_method: "on_screen_and_caption"
   separate_arabic_channel: true
   source_doc: "https://support.tiktok.com"
 

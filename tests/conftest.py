@@ -1,8 +1,8 @@
 """Shared test fixtures.
 
-Tests never write into the real ``logs/`` or ``out/`` directories: the
-``FIND_FEED_ROOT`` variable redirects the path helpers at a temporary
-checkout that contains only the config files the code needs to read.
+Tests never write into the real ``logs/``, ``data/``, or ``out/`` directories:
+``FIND_FEED_ROOT`` redirects every path helper at an isolated temporary
+checkout containing the reviewed config files.
 """
 
 import shutil
@@ -13,7 +13,13 @@ import pytest
 from src import paths
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-CONFIG_FILES = ("blocked_content.yaml", "platform_rules.yaml", "do_not_post.csv")
+CONFIG_FILES = (
+    "blocked_content.yaml",
+    "platform_rules.yaml",
+    "series_templates.yaml",
+    "glossary_ar.yaml",
+    "do_not_post.csv",
+)
 
 
 @pytest.fixture
@@ -29,13 +35,16 @@ def sandbox(tmp_path, monkeypatch):
 
     (tmp_path / "logs").mkdir()
     (tmp_path / "out").mkdir()
+    (tmp_path / "data" / "raw").mkdir(parents=True)
 
     monkeypatch.setenv(paths.ROOT_ENV_VAR, str(tmp_path))
+    monkeypatch.setenv(paths.MEDIA_ROOT_ENV_VAR, str(tmp_path))
+    monkeypatch.delenv(paths.DB_PATH_ENV_VAR, raising=False)
     return tmp_path
 
 
 @pytest.fixture
-def isolated_opt_out(tmp_path, monkeypatch):
+def isolated_opt_out(tmp_path):
     """A do-not-post list built by the test, not the shipped one."""
     from src import optout
 
@@ -47,5 +56,4 @@ def isolated_opt_out(tmp_path, monkeypatch):
         "@example_x,Explicit opt-out request,2026-11-20\n",
         encoding="utf-8",
     )
-    entries = optout.load_opt_out_list(path)
-    return entries
+    return optout.load_opt_out_list(path)

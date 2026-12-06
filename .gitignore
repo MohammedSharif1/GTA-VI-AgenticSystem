@@ -14,12 +14,17 @@ venv/
 # Media & Render Artifacts
 out/
 data/raw/
+data/separated/
 *.mp4
 *.mov
 *.wav
 *.mp3
 
-# Logs & OS
+# Local Canonical Database & Logs
+data/*.db
+data/*.db-journal
+data/*.sqlite
 logs/*.jsonl
-.DS_Store
+logs/candidates/
 Thumbs.db
+.DS_Store

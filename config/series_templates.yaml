@@ -1,28 +1,86 @@
-# Series format templates and target timing hypotheses
+# Series templates for all 5 VALID_CATEGORIES with timing, pacing, and overlay rules
 
-new_find:
-  structure:
-    - hook (2-3s)
-    - context (3-5s)
-    - the_find (10-18s)
-    - why_it_matters (4-6s)
-    - closing_line (2-3s)
+new_discovery:
+  aliases: ["new_find"]
+  pacing: "curiosity_fast"
   target_duration_seconds: [20, 35]
+  hook_window_seconds: [0.0, 3.0]
+  structure:
+    - hook (0-3s)
+    - context (3-6s)
+    - the_find (6-24s)
+    - why_it_matters (24-31s)
+    - closing_line (31-35s)
+  overlay_rules:
+    hook_banner_required: true
+    context_line_required: true
+    closing_line_required: true
+    max_labels: 3
 
 fast_guide:
-  structure:
-    - hook (2-3s)
-    - problem (3-5s)
-    - steps (12-22s)
-    - result (3-5s)
-    - closing_line (2-3s)
+  aliases: []
+  pacing: "instructional_stepped"
   target_duration_seconds: [25, 40]
-
-what_changed:
+  hook_window_seconds: [0.0, 3.0]
   structure:
-    - hook (2-3s)
-    - before (4-6s)
-    - after (8-14s)
-    - impact (4-6s)
-    - closing_line (2-3s)
+    - hook (0-3s)
+    - problem (3-7s)
+    - steps (7-30s)
+    - result (30-36s)
+    - closing_line (36-40s)
+  overlay_rules:
+    hook_banner_required: true
+    context_line_required: true
+    closing_line_required: true
+    max_labels: 5
+    step_numbering: true
+
+patch_change:
+  aliases: ["what_changed"]
+  pacing: "analytical_comparison"
   target_duration_seconds: [20, 35]
+  hook_window_seconds: [0.0, 3.0]
+  structure:
+    - hook (0-3s)
+    - before (3-10s)
+    - after (10-24s)
+    - impact (24-31s)
+    - closing_line (31-35s)
+  overlay_rules:
+    hook_banner_required: true
+    context_line_required: true
+    closing_line_required: true
+    max_labels: 4
+    require_game_version: true
+
+funny_moment:
+  aliases: []
+  pacing: "punchy_comedic"
+  target_duration_seconds: [10, 28]
+  hook_window_seconds: [0.0, 2.5]
+  structure:
+    - hook (0-2.5s)
+    - setup (2.5-8s)
+    - payoff (8-22s)
+    - reaction_or_closing (22-28s)
+  overlay_rules:
+    hook_banner_required: true
+    context_line_required: false
+    closing_line_required: true
+    max_labels: 2
+
+other_useful:
+  aliases: []
+  pacing: "concise_tip"
+  target_duration_seconds: [15, 35]
+  hook_window_seconds: [0.0, 3.0]
+  structure:
+    - hook (0-3s)
+    - setup (3-8s)
+    - demonstration (8-28s)
+    - closing_line (28-35s)
+  overlay_rules:
+    hook_banner_required: true
+    context_line_required: true
+    closing_line_required: true
+    max_labels: 3

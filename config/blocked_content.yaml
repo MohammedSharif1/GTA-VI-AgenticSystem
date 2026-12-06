@@ -1,4 +1,4 @@
-# Hard-blocked categories and rules per Rockstar Policy & Rev 5 specs
+# Hard-blocked categories, runtime limits, and rights governance
 
 hard_blocked_categories:
   - story_endings_and_major_plot_reveals
@@ -11,3 +11,8 @@ hard_blocked_categories:
 runtime_constraints:
   max_excerpt_duration_seconds: 40
   max_cutscene_percentage: 20
+
+rights_governance:
+  commercial_use: false
+  take2_outreach_required: false
+  take2_outreach_status: "parked_operating_under_published_policy"

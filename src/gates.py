@@ -1,49 +1,41 @@
-"""Deterministic gates enforcing the R1-R10 rights and safety rules.
+"""Deterministic gates enforcing rights, source polymorphism, and R1-R10 rules.
 
 Design notes
 ------------
-* Limits and blocked-content vocabularies come from ``src.policy`` (which reads
-  ``config/``). Nothing here hardcodes 40 seconds or 20%.
-* Creator opt-out matching comes from ``src.optout``, so intake and the render
-  path share one implementation.
-* All failures are collected and raised together. An operator who submits a job
-  with three problems should see three problems, not discover them one run at a
-  time.
-* Every gate is a hard eligibility gate. A gate failure is never offset by a
-  high editorial score.
-
-The licensed-music rule (R10) is deliberately not a blocking gate. R10 says to
-mute before production, not to refuse the job, so the render path forces an
-audio mute and QA verifies the result. Blocking here would only teach the
-operator to edit the flag.
+* Source polymorphism (``source_type``):
+  - ``operator_original``: bypasses third-party creator permission & opt-out checks.
+  - ``official_rockstar``: bypasses creator permission & opt-out checks; applies Rockstar attribution.
+  - ``creator_clip``: non-blocking during rendering/QA (missing proof or pending
+    ``human_approved`` logs a warning and keeps ``publish_clearance = False``),
+    and strictly enforced by ``validate_publish_gates()`` before public posting.
+* Non-commercial posture (Option A): ``commercial_use = True`` is hard-blocked
+  unless config explicitly records legal clearance.
+* Take-Two outreach suppression: ``take2_outreach_required = False`` in policy
+  ensures emailing Take-Two is never treated as a blocker.
+* Structured evidence: claims require at least one evidence entry with a URL
+  (supporting both ``evidence: [{id, url, ...}]`` and legacy ``evidence_link``).
 """
 
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from src.dedup import normalize_evidence_list
 from src.optout import find_opt_out_match, load_opt_out_list
+from src.paths import resolve_media_path
 from src.policy import (
     BLOCKED_SENSITIVITY,
     SENSITIVITY_LEVELS,
     VALID_CATEGORIES,
+    VALID_SOURCE_TYPES,
+    Policy,
     PolicyError,
     load_policy,
+    resolve_category,
 )
 
-REQUIRED_JOB_FIELDS = (
-    "id",
-    "source_url",
-    "creator_name",
-    "start_time",
-    "end_time",
-    "sensitivity",
-)
-
-# ``licensed_music_present`` was the original field name; the intake tool used
-# ``licensed_music_audible``. Accept both, prefer the explicit "audible" name.
-MUSIC_FIELDS = ("licensed_music_audible", "licensed_music_present")
-
+BASE_REQUIRED_FIELDS = ("id", "start_time", "end_time", "sensitivity")
+MUSIC_FIELDS = ("licensed_music_audible", "has_licensed_music", "licensed_music_present")
 CONTENT_FLAGS_FIELD = "content_flags"
 
 
@@ -85,8 +77,30 @@ def _coerce_seconds(value: Any, field_name: str, failures: list[str]) -> float |
         return None
 
 
-def _check_required_fields(job: dict[str, Any], failures: list[str]) -> None:
-    for name in REQUIRED_JOB_FIELDS:
+def _resolve_source_type(job: dict[str, Any], failures: list[str]) -> str:
+    raw = job.get("source_type")
+    if raw is None or raw == "":
+        return "creator_clip"
+    val = str(raw).strip()
+    if val not in VALID_SOURCE_TYPES:
+        failures.append(
+            f"Unknown source_type {val!r}. Expected one of: {', '.join(VALID_SOURCE_TYPES)}."
+        )
+        return val
+    return val
+
+
+def _check_required_fields(
+    job: dict[str, Any], source_type: str, failures: list[str]
+) -> None:
+    required = list(BASE_REQUIRED_FIELDS)
+    if source_type == "creator_clip":
+        required.extend(["source_url", "creator_name"])
+    elif source_type == "official_rockstar":
+        required.append("source_url")
+    # operator_original may omit source_url and creator_name
+
+    for name in required:
         value = job.get(name)
         if value is None or value == "":
             failures.append(f"Missing required field: {name}.")
@@ -146,7 +160,7 @@ def _check_cutscene_ratio(
 def _check_sensitivity(job: dict[str, Any], failures: list[str]) -> None:
     sensitivity = job.get("sensitivity")
     if sensitivity is None or sensitivity == "":
-        return  # Already reported by the required-fields gate.
+        return
     if sensitivity == BLOCKED_SENSITIVITY:
         failures.append(
             f"Sensitivity {BLOCKED_SENSITIVITY!r} content is not published in the "
@@ -161,12 +175,13 @@ def _check_sensitivity(job: dict[str, Any], failures: list[str]) -> None:
 
 
 def _check_category(job: dict[str, Any], failures: list[str]) -> None:
-    category = job.get("category")
-    if category is None or category == "":
-        return  # Optional on render jobs; required on intake candidates.
+    raw_cat = job.get("category") or job.get("series")
+    if raw_cat is None or raw_cat == "":
+        return
+    category = resolve_category(str(raw_cat))
     if category not in VALID_CATEGORIES:
         failures.append(
-            f"Unknown category {category!r}. "
+            f"Unknown category {raw_cat!r}. "
             f"Expected one of: {', '.join(VALID_CATEGORIES)}."
         )
 
@@ -193,15 +208,22 @@ def _check_content_flags(
 
 def _check_claim_evidence(job: dict[str, Any], failures: list[str]) -> None:
     claim = str(job.get("claim_text") or "").strip()
-    evidence = str(job.get("evidence_link") or "").strip()
-    if claim and not evidence:
+    if not claim:
+        return
+    evidence_items = normalize_evidence_list(job)
+    has_valid_url = any(bool(item.get("url")) for item in evidence_items)
+    if not has_valid_url:
         failures.append(
-            "A factual claim is present without an evidence_link (R8). "
-            "Attach primary evidence or remove the claim."
+            "A factual claim is present without evidence (R8). "
+            "Attach at least one evidence item with a URL or evidence_link."
         )
 
 
-def _check_creator_opt_out(job: dict[str, Any], failures: list[str]) -> None:
+def _check_creator_opt_out(
+    job: dict[str, Any], source_type: str, failures: list[str]
+) -> None:
+    if source_type in ("operator_original", "official_rockstar"):
+        return
     entries = load_opt_out_list()
     match = find_opt_out_match(
         job.get("creator_name"),
@@ -210,6 +232,44 @@ def _check_creator_opt_out(job: dict[str, Any], failures: list[str]) -> None:
     )
     if match:
         failures.append(match.describe())
+
+
+def _check_commercial_use(
+    job: dict[str, Any], policy: Policy, failures: list[str]
+) -> None:
+    if bool(job.get("commercial_use", False)) and not policy.governance.commercial_use:
+        failures.append(
+            "commercial_use=True is blocked under Option A non-commercial posture "
+            "until explicit legal clearance is recorded in config."
+        )
+
+
+def _check_permission_non_blocking(
+    job: dict[str, Any], source_type: str, report: GateReport
+) -> None:
+    """Decision 1: pending creator permission logs warnings, NEVER blocks rendering."""
+    if source_type == "operator_original":
+        report.add("source_type_operator_original_clear")
+        return
+    if source_type == "official_rockstar":
+        report.add("source_type_official_rockstar_clear")
+        return
+
+    proof = str(job.get("permission_proof_uri") or "").strip()
+    human_approved = bool(job.get("human_approved", False))
+
+    if not proof:
+        report.warn(
+            "No permission_proof_uri attached for creator_clip; render/QA proceeds "
+            "with publish_clearance=False."
+        )
+    if not human_approved:
+        report.warn(
+            "creator_clip is awaiting human_approved=True before publishing; "
+            "editing, voiceover, subtitles, and QA are allowed to proceed."
+        )
+    else:
+        report.add("creator_permission_approved")
 
 
 def _check_platforms(
@@ -221,7 +281,7 @@ def _check_platforms(
     platforms = job.get("platforms")
     if platforms is None:
         report.warn(
-            "No target platforms declared; QA will use the strictest platform limit."
+            "No target platforms declared; QA will use the universal master geometry."
         )
         return
     if not isinstance(platforms, list) or not platforms:
@@ -235,8 +295,22 @@ def _check_platforms(
         )
 
 
-def collect_gate_failures(job: dict[str, Any]) -> tuple[list[str], GateReport]:
-    """Evaluate every gate and return all failures plus a report."""
+def validate_hook_gates(job: dict[str, Any]) -> None:
+    """Enforce mandatory bilingual opening hook banner (Decision 6)."""
+    failures: list[str] = []
+    if not str(job.get("hook_text_en") or job.get("hook_text") or "").strip():
+        failures.append("Missing required bilingual hook banner: hook_text_en.")
+    if not str(job.get("hook_text_ar") or "").strip():
+        failures.append("Missing required bilingual hook banner: hook_text_ar.")
+    if failures:
+        raise GateValidationError(failures)
+
+
+def collect_gate_failures(
+    job: dict[str, Any],
+    require_hooks: bool = False,
+) -> tuple[list[str], GateReport]:
+    """Evaluate every pre-render deterministic gate and return failures + report."""
     report = GateReport()
     failures: list[str] = []
 
@@ -245,12 +319,14 @@ def collect_gate_failures(job: dict[str, Any]) -> tuple[list[str], GateReport]:
     except PolicyError as exc:
         raise GateValidationError([f"Policy configuration unusable: {exc}"]) from exc
 
-    _check_required_fields(job, failures)
+    source_type = _resolve_source_type(job, failures)
+    _check_required_fields(job, source_type, failures)
     _check_sensitivity(job, failures)
     _check_category(job, failures)
     _check_content_flags(job, failures, policy.hard_blocked_traits)
     _check_claim_evidence(job, failures)
-    _check_creator_opt_out(job, failures)
+    _check_creator_opt_out(job, source_type, failures)
+    _check_commercial_use(job, policy, failures)
     _check_platforms(job, report, failures, policy.platform_names())
 
     timing = _check_timing(job, failures, policy.limits.max_excerpt_seconds)
@@ -259,30 +335,56 @@ def collect_gate_failures(job: dict[str, Any]) -> tuple[list[str], GateReport]:
         job, excerpt_seconds, failures, policy.limits.max_cutscene_ratio
     )
 
+    if require_hooks:
+        try:
+            validate_hook_gates(job)
+        except GateValidationError as exc:
+            failures.extend(exc.failures)
+    else:
+        has_en = bool(str(job.get("hook_text_en") or job.get("hook_text") or "").strip())
+        has_ar = bool(str(job.get("hook_text_ar") or "").strip())
+        if not (has_en and has_ar):
+            report.warn(
+                "Bilingual hook banner incomplete; hook_agent will generate "
+                "hook_text_en and hook_text_ar before rendering."
+            )
+
+    _check_permission_non_blocking(job, source_type, report)
+
     if is_music_audible(job):
-        report.warn(
-            "Licensed or radio music is flagged as audible. The render path will "
-            "mute the source audio (R10) and QA will verify no audio stream survives."
-        )
+        has_speech = bool(job.get("has_creator_speech", True))
+        if has_speech:
+            report.warn(
+                "Licensed/radio music overlaps creator speech: pipeline will attempt "
+                "local stem separation (demucs/htdemucs) or mute + edge-tts fallback (R10)."
+            )
+        else:
+            report.warn(
+                "Licensed or radio music is audible: source audio will be muted (R10)."
+            )
 
     source_file = job.get("source_file")
     if not source_file:
         report.warn(
-            "No source_file declared. Gates pass, but rendering stops at the "
-            "source-file stage."
+            "No source_file declared. Gates pass, but rendering stops until "
+            "resolved via data/raw/ or a source_resolver adapter."
         )
-    elif not Path(str(source_file)).expanduser().is_file():
-        report.warn(
-            f"source_file {source_file!r} is not present on this machine yet."
-        )
+    else:
+        resolved = resolve_media_path(str(source_file))
+        if not resolved or not resolved.is_file():
+            report.warn(
+                f"source_file {source_file!r} is not present locally yet."
+            )
 
     if not failures:
+        report.add("source_type_valid")
         report.add("required_fields_present")
         report.add("sensitivity_approved")
         report.add("category_valid")
         report.add("content_traits_allowed")
         report.add("claim_evidence_aligned")
         report.add("creator_opt_out_clear")
+        report.add("non_commercial_locked")
         report.add("platforms_known")
         report.add("duration_within_limit")
         report.add("cutscene_ratio_valid")
@@ -290,17 +392,45 @@ def collect_gate_failures(job: dict[str, Any]) -> tuple[list[str], GateReport]:
     return failures, report
 
 
-def validate_job_gates(job: dict[str, Any]) -> GateReport:
-    """Validate a job dict against every deterministic gate.
-
-    Returns a :class:`GateReport` on success and raises
-    :class:`GateValidationError` listing every failure otherwise.
-    """
+def validate_job_gates(
+    job: dict[str, Any], require_hooks: bool = False
+) -> GateReport:
+    """Validate a job dict against every pre-render deterministic gate."""
     if not isinstance(job, dict):
         raise GateValidationError(
             [f"Job must be a mapping, got {type(job).__name__}."]
         )
-    failures, report = collect_gate_failures(job)
+    failures, report = collect_gate_failures(job, require_hooks=require_hooks)
     if failures:
         raise GateValidationError(failures)
+    return report
+
+
+def validate_publish_gates(job: dict[str, Any]) -> GateReport:
+    """Strict publishing gate — enforced ONLY when publishing externally.
+
+    Unlike rendering (which is non-blocking for pending creator permission),
+    public publishing strictly requires:
+    - All policy & hook gates passing
+    - ``qa_passed == True``
+    - ``commercial_use == False`` (unless config permits)
+    - For ``creator_clip``: ``human_approved == True``
+    """
+    report = validate_job_gates(job, require_hooks=True)
+    failures: list[str] = []
+
+    source_type = str(job.get("source_type") or "creator_clip")
+    if source_type == "creator_clip" and not bool(job.get("human_approved", False)):
+        failures.append(
+            "creator_clip requires human_approved=True before public posting "
+            "(permission cannot be bypassed)."
+        )
+
+    if not bool(job.get("qa_passed", False)):
+        failures.append("Cannot publish before QA passes (qa_passed=True).")
+
+    if failures:
+        raise GateValidationError(failures)
+
+    report.add("publish_clearance_verified")
     return report

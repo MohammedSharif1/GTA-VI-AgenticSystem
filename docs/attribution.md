@@ -1,29 +1,31 @@
 # Attribution & Credit Standards
 
-## 1. On-Screen Overlay
+Templates below use `{removal_contact_email}`, which is dynamically injected at runtime from `REMOVAL_CONTACT_EMAIL` (`.env`) or `governance.removal_contact_email` in `config/platform_rules.yaml` via `src/credit.py` (`format_caption_credit()` / `render_attribution_markdown()`). Never hardcode static placeholder emails.
 
-- **Duration:** Visible for the full duration of the video.
-- **Format:**
-  - Creator content: `Source: [Creator Name]`
-  - Official content: `Source: Rockstar Games`
-- **Safe Zone:** Located within top 12-15% margin or lower third safe zones, avoiding platform UI overlaps.
-- **TikTok note:** If platform rules flag overlays as unwanted watermarks, use caption and pinned-comment credit only.
+## 1. On-Screen Overlay by Source Type
 
-## 2. Caption Templates
+- **`operator_original`:** Bypasses third-party creator attribution overlays (`None`).
+- **`official_rockstar`:** Always displays `Source: Rockstar Games` for the full duration inside the universal safe zone.
+- **`creator_clip`:** Displays `Source: [Creator Name]` (with `@handle` when distinct) for the full duration inside the universal safe zone (`top_margin_pct: 15`, `bottom_margin_pct: 22`, `right_margin_pct: 15`).
 
-### English
+## 2. Dynamic Caption Templates
+
+### English (`_en.mp4`)
 ```text
-Clip from [Creator / Channel] — [Link]. Credit to the creator.
+Clip from {creator_label} — {source_url}. Credit to the creator.
 Game: Grand Theft Auto VI by Rockstar Games.
-Want a clip removed? Contact [removal-email@domain.com].
+Want a clip removed? Contact {removal_contact_email}.
 ```
 
-### Arabic (Modern Standard Arabic)
+### Arabic (`_ar.mp4` — Modern Standard Arabic)
 ```text
-المقطع من [اسم القناة أو صانع المحتوى] — [الرابط]. الفضل لصاحب المقطع.
+المقطع من {creator_label} — {source_url}. الفضل لصاحب المقطع.
 اللعبة: Grand Theft Auto VI من Rockstar Games.
-لطلب إزالة المقطع تواصل معنا: [removal-email@domain.com].
+لطلب إزالة المقطع تواصل معنا: {removal_contact_email}.
 ```
 
-## 3. Pinned Comments
-Where supported (YouTube, TikTok), pin a comment repeating the source link and creator credit.
+*(For `official_rockstar`, `{creator_label}` resolves to `Rockstar Games`. For `operator_original`, only the game identification and removal contact line are included if needed.)*
+
+## 3. Pinned Comments & Takedown SLA
+- Where supported (YouTube Shorts, TikTok), pin a comment repeating the source link and creator credit.
+- Removal SLA: **24 hours** across all platforms upon request sent to `{removal_contact_email}`.

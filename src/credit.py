@@ -1,26 +1,24 @@
-"""On-screen source credit overlay.
+"""On-screen source credit overlay and dynamic caption attribution.
 
-R4 requires an on-screen credit on every short. Two details matter more than
-they look:
-
-* The text is passed via ``textfile=`` rather than ``text=``. Inline drawtext
-  text has to survive FFmpeg's filter parser, which treats ``:``, ``,``, ``'``
-  and ``%`` as syntax, so a creator name containing a colon previously produced
-  a filter error or silently wrong output. A file sidesteps that entirely and
-  also handles Arabic text with no escaping.
-* The font is resolved to a real file (see ``src.fonts``) because the static
-  Windows FFmpeg builds carry no fontconfig and cannot resolve a font by name.
+Enforces Decision 1 (Source Polymorphism), Decision 5 (Universal Safe Zone),
+and Decision 10 (Dynamic ``REMOVAL_CONTACT_EMAIL`` injection):
+- ``operator_original``: returns ``None`` (bypasses third-party creator attribution).
+- ``official_rockstar``: returns ``"Source: Rockstar Games"``.
+- ``creator_clip``: returns ``"Source: <Name> (@handle)"``.
 """
 
 import tempfile
 from pathlib import Path
+from typing import Any
 
 from src.ffmpeg_tools import MediaInfo, probe_media, run_ffmpeg
 from src.fonts import ffmpeg_font_path, resolve_font
+from src.policy import Policy, get_removal_contact_email
 
 DEFAULT_FONT_SIZE = 38
 DEFAULT_BOX_OPACITY = 0.55
-DEFAULT_TOP_MARGIN_PCT = 12.0
+# Universal safe-zone top margin (Decision 5 Option A)
+DEFAULT_TOP_MARGIN_PCT = 15.0
 DEFAULT_VIDEO_HEIGHT = 1920
 
 AUDIO_CODEC_ARGS = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
@@ -33,17 +31,85 @@ ROCKSTAR_NAMES = {
 }
 
 
-def generate_credit_text(creator_name: str, channel_url: str | None = None) -> str:
-    """Build the on-screen credit line for a source."""
+def generate_credit_text(
+    creator_name: str,
+    channel_url: str | None = None,
+    source_type: str = "creator_clip",
+) -> str | None:
+    """Build the on-screen credit line according to ``source_type``.
+
+    Returns ``None`` for ``operator_original`` so no creator attribution overlay
+    is burned onto the operator's own gameplay.
+    """
+    st = (source_type or "creator_clip").strip()
+    if st == "operator_original":
+        return None
+    if st == "official_rockstar":
+        return "Source: Rockstar Games"
+
     name = (creator_name or "").strip()
     if not name:
         return "Source: unknown creator"
     if name.lower() in ROCKSTAR_NAMES:
         return "Source: Rockstar Games"
     handle = _handle_from_url(channel_url)
-    if handle and handle.lower() not in name.lower():
+    if handle and handle.lstrip("@").lower() not in name.lower():
         return f"Source: {name} ({handle})"
     return f"Source: {name}"
+
+
+def format_caption_credit(
+    job: dict[str, Any],
+    policy: Policy | None = None,
+) -> dict[str, str]:
+    """Generate dynamic English & Arabic captions injecting ``REMOVAL_CONTACT_EMAIL``."""
+    email = get_removal_contact_email(policy)
+    source_type = str(job.get("source_type") or "creator_clip")
+    source_url = str(job.get("source_url") or "").strip()
+
+    if source_type == "operator_original":
+        return {
+            "en": (
+                "Original gameplay by The Find Feed.\n"
+                "Game: Grand Theft Auto VI by Rockstar Games.\n"
+                f"Questions or removal requests? Contact {email}."
+            ),
+            "ar": (
+                "لقطة أصلية من قناة The Find Feed.\n"
+                "اللعبة: Grand Theft Auto VI من Rockstar Games.\n"
+                f"للتواصل أو طلبات الإزالة: {email}."
+            ),
+        }
+
+    creator_label = (
+        "Rockstar Games"
+        if source_type == "official_rockstar"
+        else str(job.get("creator_name") or "Creator").strip()
+    )
+    url_suffix = f" — {source_url}" if source_url else ""
+
+    return {
+        "en": (
+            f"Clip from {creator_label}{url_suffix}. Credit to the creator.\n"
+            "Game: Grand Theft Auto VI by Rockstar Games.\n"
+            f"Want a clip removed? Contact {email}."
+        ),
+        "ar": (
+            f"المقطع من {creator_label}{url_suffix}. الفضل لصاحب المقطع.\n"
+            "اللعبة: Grand Theft Auto VI من Rockstar Games.\n"
+            f"لطلب إزالة المقطع تواصل معنا: {email}."
+        ),
+    }
+
+
+def render_attribution_markdown(
+    attribution_doc_path: Path | str,
+    policy: Policy | None = None,
+) -> str:
+    """Inject live ``REMOVAL_CONTACT_EMAIL`` into ``docs/attribution.md`` templates."""
+    email = get_removal_contact_email(policy)
+    raw = Path(attribution_doc_path).read_text(encoding="utf-8")
+    return raw.replace("{removal_contact_email}", email)
 
 
 def _handle_from_url(channel_url: str | None) -> str | None:
@@ -67,7 +133,7 @@ def build_drawtext_filter(
     video_height: int,
     box_opacity: float,
 ) -> str:
-    """Assemble the drawtext filter for a credit banner."""
+    """Assemble the drawtext filter inside the universal top safe zone."""
     y = int(round(video_height * (top_margin_pct / 100.0)))
     return (
         f"drawtext=fontfile='{ffmpeg_font_path(font_file)}'"
@@ -81,19 +147,34 @@ def build_drawtext_filter(
 def burn_credit_overlay(
     input_path: str,
     output_path: str,
-    credit_text: str,
+    credit_text: str | None,
     font_size: int = DEFAULT_FONT_SIZE,
     top_margin_pct: float = DEFAULT_TOP_MARGIN_PCT,
     video_height: int = DEFAULT_VIDEO_HEIGHT,
     box_opacity: float = DEFAULT_BOX_OPACITY,
 ) -> MediaInfo:
-    """Burn ``credit_text`` into the top safe zone of ``input_path``."""
+    """Burn ``credit_text`` into the top safe zone, or copy if ``credit_text`` is None."""
     source = Path(input_path)
     if not source.is_file():
         raise FileNotFoundError(f"Source file not found: {source}")
 
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
+
+    # Bypass overlay cleanly for operator_original when credit_text is None
+    if not credit_text:
+        args = [
+            "-y",
+            "-i",
+            str(source),
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart",
+            str(destination),
+        ]
+        run_ffmpeg(args, "Copying video (operator_original bypasses credit overlay)")
+        return probe_media(destination)
 
     font_file = resolve_font()
     with tempfile.TemporaryDirectory(prefix="findfeed-credit-") as temp_dir:
@@ -110,6 +191,7 @@ def burn_credit_overlay(
         )
 
         args = [
+            "-y",
             "-i",
             str(source),
             "-map",

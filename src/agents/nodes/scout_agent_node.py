@@ -27,6 +27,12 @@ def scout_agent_node(state: AgentState) -> AgentState:
     existing = repo.get_candidate(candidate_id)
     if existing:
         # Load existing candidate state - don't make network calls
+        # Ensure 'id' field is set (DB stores as candidate_id)
+        if "id" not in existing:
+            existing["id"] = candidate_id
+        # Fix empty platforms list (DB stores [] which fails gates)
+        if not existing.get("platforms"):
+            existing["platforms"] = None
         state = dict(state)
         state["job"] = existing
         state["scout_result"] = {

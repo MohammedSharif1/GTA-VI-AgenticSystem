@@ -388,14 +388,14 @@ class TestIntegration:
 
     @pytest.mark.integration
     def test_demo_mode_requires_source_file(self, sandbox):
-        """Test that --demo mode fails gracefully without demo.mp4."""
+        """Test that --demo mode auto-generates demo.mp4 and runs the full pipeline."""
         from src.run import _run_agent_command
         import argparse
 
-        args = argparse.Namespace(demo=True, candidate=None)
+        args = argparse.Namespace(demo=True, candidate=None, discover=False, resume=None)
         result = _run_agent_command(args)
-        # Should return 1 (error) because demo.mp4 doesn't exist
-        assert result == 1
+        # Should return 0 (success) because demo.mp4 is auto-generated
+        assert result == 0
 
 
 # Pytest configuration for integration marker

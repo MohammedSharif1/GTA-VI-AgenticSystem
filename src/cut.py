@@ -63,6 +63,7 @@ def cut_excerpt(
 
     duration = end - start
     args = [
+        "-y",
         "-ss",
         f"{start:.3f}",
         "-i",

@@ -72,6 +72,7 @@ def reframe_9_16(
     destination.parent.mkdir(parents=True, exist_ok=True)
 
     args = [
+        "-y",
         "-i",
         str(source),
         "-map",

@@ -1,7 +1,6 @@
 """Lightweight typed state-graph runner with SQLite checkpointing."""
 
 from typing import Callable, Literal
-from pathlib import Path
 
 from src.agents.state import AgentState, update_state_timestamp
 from src.db import SqliteCandidateRepository, LifecycleError
@@ -59,24 +58,27 @@ class GraphRunner:
                 decision = route_func(state)
                 if decision == "blocked":
                     state["current_node"] = "complete"
-                    break
                 elif decision == "awaiting_source":
                     state["current_node"] = "complete"
-                    break
                 elif decision == "complete":
                     state["current_node"] = "complete"
-                    break
                 elif decision == "retry_editor":
-                    state = update_state_timestamp(state)
                     state["current_node"] = "editor_node"
-                    continue
                 elif decision == "retry_localization":
-                    state = update_state_timestamp(state)
                     state["current_node"] = "localization_node"
-                    continue
-                # "continue" falls through to next sequential node
-            # Default: continue to next node in sequence
-            state = self._next_sequential_node(state)
+                else:  # "continue"
+                    # Node should have set current_node; if not, advance sequentially
+                    if state["current_node"] == node_name:
+                        state = self._next_sequential_node(state)
+            else:
+                # No route function - node should have set current_node
+                if state["current_node"] == node_name:
+                    state = self._next_sequential_node(state)
+
+            if state["current_node"] == "complete":
+                break
+
+            state = update_state_timestamp(state)
 
         return state
 
